@@ -1,8 +1,14 @@
 # Changelog — Vistoria Cyble
 
-## v3.9.2 (26/11/2026)
+## v3.9.2 (03/12/2026)
 
-### Performance em Campo e Sincronização ao Retornar ao App
+### Correção no Carregamento e Sincronização de Agendamentos Pendentes
+- **Preservação de IDs e Fallback `PUT` → `POST` (`lib/db.ts`, `app/api/agendamentos/route.ts`):**
+  - `PUT /api/agendamentos` agora retorna `404` quando o `id` não existe no banco (em vez de `200` vazio).
+  - `salvarAgendamentosLote` atribui IDs negativos temporários para agendamentos pendentes/não sincronizados e preserva IDs positivos reais dos já sincronizados.
+  - `sincronizarAgendamentos` faz fallback automático para `POST /api/agendamentos` caso `PUT` retorne `404` ou sem registro, evitando perda de agendamentos pendentes ao carregar da nuvem.
+
+### Performance em Campo e Sincronização ao Retornar ao App (26/11/2026)
 - **Paginação Progressiva na Galeria ([GaleriaClient.tsx](file:///c:/Users/Public/Downloads/Vistoria-Cyble-App/app/galeria/GaleriaClient.tsx)):**
   - Renderização em lotes de 30 grupos por vez com botão **"Carregar mais"**, evitando carregar centenas de imagens simultâneas no DOM do celular.
 - **Importação em Lote via Web Worker + Limpeza de Previews ([ImportarFotosModal.tsx](file:///c:/Users/Public/Downloads/Vistoria-Cyble-App/components/ImportarFotosModal.tsx)):**

@@ -128,6 +128,9 @@ export async function PUT(req: NextRequest) {
       WHERE id = ${idNum}
       RETURNING id, bloco, apartamento, data, hora, concluido, observacao, criado_em::text
     `;
+    if (!ag) {
+      return NextResponse.json({ error: 'Agendamento nao encontrado', notFound: true }, { status: 404 });
+    }
     return NextResponse.json({ ok: true, agendamento: ag });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

@@ -1102,7 +1102,8 @@ export async function sincronizarAgendamentos(): Promise<Agendamento[]> {
       const locais = await db.getAll('agendamentos');
       for (const ag of locais) {
         if (!ag.synced) {
-          if (ag.id !== undefined && ag.id > 0) {
+          let needsPost = !(ag.id !== undefined && ag.id > 0);
+          if (!needsPost && ag.id !== undefined && ag.id > 0) {
             try {
               const resp = await authFetch('/api/agendamentos', {
                 method: 'PUT',
@@ -1117,12 +1118,20 @@ export async function sincronizarAgendamentos(): Promise<Agendamento[]> {
                   observacao: ag.observacao || null,
                 }),
               });
-              if (resp.ok) {
-                ag.synced = true;
-                await db.put('agendamentos', ag);
+              if (resp.status === 404) {
+                needsPost = true;
+              } else if (resp.ok) {
+                const putData = await resp.json().catch(() => null);
+                if (putData?.agendamento) {
+                  ag.synced = true;
+                  await db.put('agendamentos', ag);
+                } else {
+                  needsPost = true;
+                }
               }
             } catch {}
-          } else {
+          }
+          if (needsPost) {
             try {
               const resp = await authFetch('/api/agendamentos', {
                 method: 'POST',
@@ -1197,11 +1206,19 @@ export async function salvarAgendamentosLote(agendamentos: Agendamento[]): Promi
   const existing = await tx.store.getAll();
   const seen = new Set(existing.map((e) => `${normalizeBloco(e.bloco)}__${normApto(e.apartamento)}__${e.data}`));
   let count = 0;
+  const baseNegId = Date.now();
   for (const ag of agendamentos) {
     const key = `${normalizeBloco(ag.bloco)}__${normApto(ag.apartamento)}__${ag.data}`;
     if (!seen.has(key)) {
-      const { id: _id, ...rest } = ag;
-      await tx.store.add({ ...rest, criadoEm: rest.criadoEm || Date.now() } as Agendamento);
+      const { id, ...rest } = ag;
+      const isSynced = Boolean(rest.synced);
+      const localId = isSynced && id && id > 0 ? id : -(baseNegId + count);
+      await tx.store.put({
+        ...rest,
+        id: localId,
+        synced: isSynced,
+        criadoEm: rest.criadoEm || Date.now(),
+      } as Agendamento);
       seen.add(key);
       count++;
     }
