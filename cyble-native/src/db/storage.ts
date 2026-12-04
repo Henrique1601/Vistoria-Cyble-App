@@ -3,10 +3,16 @@ import { FotoLocal, AuthSession, BuildingConfig } from '../types';
 
 const KEYS = {
   SESSION: '@cyble_auth_session',
+  VALIDATED_PINS: '@cyble_validated_pins',
   FOTOS: '@cyble_fotos_locais',
   CONCLUIDOS: '@cyble_concluidos_locais',
   BUILDING_CONFIG: '@cyble_building_config',
-  SERVER_URL: '@cyble_server_url',
+};
+
+export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
+  torres: ['Torre A', 'Torre B', 'Torre C', 'Torre D', 'Torre E', 'Torre F', 'Torre G', 'Torre H'],
+  andares: 16,
+  aptosPorAndar: 8,
 };
 
 export const Storage = {
@@ -14,7 +20,12 @@ export const Storage = {
   async getSession(): Promise<AuthSession | null> {
     try {
       const data = await AsyncStorage.getItem(KEYS.SESSION);
-      return data ? JSON.parse(data) : null;
+      if (!data) return null;
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed.pin === 'string' && parsed.authenticated) {
+        return parsed as AuthSession;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -23,8 +34,24 @@ export const Storage = {
   async setSession(session: AuthSession): Promise<void> {
     try {
       await AsyncStorage.setItem(KEYS.SESSION, JSON.stringify(session));
+      const cachedRaw = await AsyncStorage.getItem(KEYS.VALIDATED_PINS);
+      const cached = cachedRaw ? JSON.parse(cachedRaw) : {};
+      cached[session.pin] = session.role;
+      await AsyncStorage.setItem(KEYS.VALIDATED_PINS, JSON.stringify(cached));
     } catch (err) {
       console.error('Failed to set session', err);
+    }
+  },
+
+  async getCachedPinRole(pin: string): Promise<'admin' | 'viewer' | null> {
+    try {
+      const cachedRaw = await AsyncStorage.getItem(KEYS.VALIDATED_PINS);
+      if (!cachedRaw) return null;
+      const cached = JSON.parse(cachedRaw);
+      const role = cached?.[pin];
+      return role === 'admin' || role === 'viewer' ? role : null;
+    } catch {
+      return null;
     }
   },
 
@@ -40,7 +67,8 @@ export const Storage = {
   async getFotos(): Promise<FotoLocal[]> {
     try {
       const data = await AsyncStorage.getItem(KEYS.FOTOS);
-      return data ? JSON.parse(data) : [];
+      const parsed = data ? JSON.parse(data) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -80,7 +108,8 @@ export const Storage = {
   async getConcluidos(): Promise<Record<string, string[]>> {
     try {
       const data = await AsyncStorage.getItem(KEYS.CONCLUIDOS);
-      return data ? JSON.parse(data) : {};
+      const parsed = data ? JSON.parse(data) : {};
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -97,7 +126,7 @@ export const Storage = {
   async addConcluido(bloco: string, apartamento: string): Promise<void> {
     try {
       const concluidos = await Storage.getConcluidos();
-      if (!concluidos[bloco]) concluidos[bloco] = [];
+      if (!Array.isArray(concluidos[bloco])) concluidos[bloco] = [];
       if (!concluidos[bloco].includes(apartamento)) {
         concluidos[bloco].push(apartamento);
         await Storage.setConcluidos(concluidos);
@@ -110,7 +139,7 @@ export const Storage = {
   async removeConcluido(bloco: string, apartamento: string): Promise<void> {
     try {
       const concluidos = await Storage.getConcluidos();
-      if (concluidos[bloco]) {
+      if (Array.isArray(concluidos[bloco])) {
         concluidos[bloco] = concluidos[bloco].filter(a => a !== apartamento);
         await Storage.setConcluidos(concluidos);
       }
@@ -123,20 +152,22 @@ export const Storage = {
   async getBuildingConfig(): Promise<BuildingConfig> {
     try {
       const data = await AsyncStorage.getItem(KEYS.BUILDING_CONFIG);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && Array.isArray(parsed.torres) && parsed.torres.length > 0) {
+          return parsed as BuildingConfig;
+        }
+      }
     } catch {}
 
-    // Configuração padrão idêntica ao PWA caso offline sem cache prévio
-    return {
-      torres: ['Torre A', 'Torre B', 'Torre C', 'Torre D', 'Torre E', 'Torre F', 'Torre G', 'Torre H'],
-      andares: 16,
-      aptosPorAndar: 8,
-    };
+    return DEFAULT_BUILDING_CONFIG;
   },
 
   async setBuildingConfig(config: BuildingConfig): Promise<void> {
     try {
-      await AsyncStorage.setItem(KEYS.BUILDING_CONFIG, JSON.stringify(config));
+      if (config && Array.isArray(config.torres) && config.torres.length > 0) {
+        await AsyncStorage.setItem(KEYS.BUILDING_CONFIG, JSON.stringify(config));
+      }
     } catch (err) {
       console.error('Failed to set building config', err);
     }

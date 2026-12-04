@@ -17,6 +17,15 @@ export interface FotoLocal {
   erro?: string;
 }
 
+export interface FotoNuvem {
+  id: number;
+  bloco: string;
+  apartamento: string;
+  data_leitura: string;
+  foto_url: string;
+  foto_index: number;
+}
+
 export interface ApartamentoItem {
   numero: string;
   bloco: string;

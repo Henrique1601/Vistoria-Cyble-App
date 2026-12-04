@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '../constants/theme';
-import { FotoLocal, BuildingConfig, TowerStats } from '../types';
+import { FotoLocal, FotoNuvem, BuildingConfig, TowerStats } from '../types';
 
 export class ApiClient {
   private baseUrl: string;
@@ -16,17 +16,20 @@ export class ApiClient {
           'Content-Type': 'application/json',
           'x-app-pin': pin,
         },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({}),
       });
 
       if (!resp.ok) {
-        return { ok: false, error: 'PIN inválido ou conexão indisponível' };
+        return { ok: false, error: 'PIN incorreto' };
       }
 
       const data = await resp.json();
-      return { ok: true, role: data.role || 'viewer' };
+      if (!data?.ok) {
+        return { ok: false, error: 'PIN incorreto' };
+      }
+      return { ok: true, role: data.role === 'admin' ? 'admin' : 'viewer' };
     } catch (err: any) {
-      return { ok: false, error: err.message || 'Falha na conexão' };
+      return { ok: false, error: 'Sem conexão para validar agora' };
     }
   }
 
@@ -38,7 +41,7 @@ export class ApiClient {
       });
       if (!resp.ok) return {};
       const data = await resp.json();
-      return data.status || {};
+      return data?.status && typeof data.status === 'object' ? data.status : {};
     } catch {
       return {};
     }
@@ -51,7 +54,8 @@ export class ApiClient {
         headers: { 'x-app-pin': pin },
       });
       if (!resp.ok) return {};
-      return await resp.json();
+      const data = await resp.json();
+      return data && typeof data === 'object' && !Array.isArray(data) && !data.error ? data : {};
     } catch {
       return {};
     }
@@ -64,9 +68,45 @@ export class ApiClient {
         headers: { 'x-app-pin': pin },
       });
       if (!resp.ok) return null;
-      return await resp.json();
+      const data = await resp.json();
+
+      // O endpoint retorna { buildings: [{ id, nome, config: { "Torre A": [...] } }] }
+      if (data && Array.isArray(data.buildings) && data.buildings.length > 0) {
+        const rawConfig = data.buildings[0]?.config;
+        if (rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig)) {
+          // Caso já venha no formato { torres, andares, aptosPorAndar }
+          if (Array.isArray(rawConfig.torres) && rawConfig.torres.length > 0) {
+            return rawConfig as BuildingConfig;
+          }
+          // Caso venha no formato mapa { "Torre A": ["0031", ...], ... }
+          const keys = Object.keys(rawConfig).filter(k => Array.isArray(rawConfig[k]));
+          if (keys.length > 0) {
+            return {
+              torres: keys,
+              andares: 16,
+              aptosPorAndar: 8,
+              lista: rawConfig as Record<string, string[]>,
+            };
+          }
+        }
+      }
+      return null;
     } catch {
       return null;
+    }
+  }
+
+  async fetchFotos(pin: string): Promise<FotoNuvem[]> {
+    try {
+      const resp = await fetch(`${this.baseUrl}/api/fotos`, {
+        method: 'GET',
+        headers: { 'x-app-pin': pin },
+      });
+      if (!resp.ok) return [];
+      const data = await resp.json();
+      return Array.isArray(data?.fotos) ? data.fotos : [];
+    } catch {
+      return [];
     }
   }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { THEME } from '../constants/theme';
 import { api } from '../api/client';
-import { Storage } from '../db/storage';
+import { Storage, DEFAULT_BUILDING_CONFIG } from '../db/storage';
 import { syncQueue } from '../db/syncQueue';
 import { AuthSession, BuildingConfig, FotoLocal, ApartamentoItem } from '../types';
 
@@ -21,56 +21,69 @@ interface Props {
   session: AuthSession;
   onOpenCaptura: (bloco: string, apto: string) => void;
   onOpenSyncQueue: () => void;
-  onLogout: () => void;
+}
+
+type FiltroStatus = 'todos' | 'pendentes' | 'andamento' | 'concluidos';
+
+function gerarAptosPadrao(andares: number, aptosPorAndar: number): string[] {
+  const list: string[] = [];
+  for (let andar = 1; andar <= andares; andar++) {
+    for (let num = 1; num <= aptosPorAndar; num++) {
+      list.push(`${andar}${num < 10 ? '0' + num : num}`);
+    }
+  }
+  return list;
 }
 
 export const DashboardScreen: React.FC<Props> = ({
   session,
   onOpenCaptura,
   onOpenSyncQueue,
-  onLogout,
 }) => {
-  const [config, setConfig] = useState<BuildingConfig>({
-    torres: ['Torre A', 'Torre B', 'Torre C', 'Torre D', 'Torre E', 'Torre F', 'Torre G', 'Torre H'],
-    andares: 16,
-    aptosPorAndar: 8,
-  });
-  const [selectedTorre, setSelectedTorre] = useState('Torre A');
+  const [config, setConfig] = useState<BuildingConfig>(DEFAULT_BUILDING_CONFIG);
+  const [selectedTorre, setSelectedTorre] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [filtro, setFiltro] = useState<FiltroStatus>('todos');
   const [concluidos, setConcluidos] = useState<Record<string, string[]>>({});
   const [fotosLocais, setFotosLocais] = useState<FotoLocal[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadData = async () => {
-    // 1. Carrega dados do Storage Local
-    const cfg = await Storage.getBuildingConfig();
-    setConfig(cfg);
-
-    const conc = await Storage.getConcluidos();
-    setConcluidos(conc);
-
-    const fotos = await Storage.getFotos();
-    setFotosLocais(fotos);
-
-    const pending = await syncQueue.getPendingCount();
-    setPendingCount(pending);
-
-    // 2. Tenta sincronizar com o backend se online
+  const loadData = useCallback(async () => {
     try {
-      const remoteConc = await api.fetchConcluidos(session.pin);
+      const cfg = await Storage.getBuildingConfig();
+      if (cfg && Array.isArray(cfg.torres) && cfg.torres.length > 0) {
+        setConfig(cfg);
+      }
+
+      const conc = await Storage.getConcluidos();
+      setConcluidos(conc || {});
+
+      const fotos = await Storage.getFotos();
+      setFotosLocais(Array.isArray(fotos) ? fotos : []);
+
+      const pending = await syncQueue.getPendingCount();
+      setPendingCount(pending);
+
+      // Sincroniza dados remotos silenciosamente
+      const [remoteConc, remoteCfg] = await Promise.all([
+        api.fetchConcluidos(session.pin),
+        api.fetchBuildingConfig(session.pin),
+      ]);
+
       if (remoteConc && Object.keys(remoteConc).length > 0) {
         setConcluidos(remoteConc);
         await Storage.setConcluidos(remoteConc);
       }
 
-      const remoteCfg = await api.fetchBuildingConfig(session.pin);
-      if (remoteCfg) {
+      if (remoteCfg && Array.isArray(remoteCfg.torres) && remoteCfg.torres.length > 0) {
         setConfig(remoteCfg);
         await Storage.setBuildingConfig(remoteCfg);
       }
-    } catch {}
-  };
+    } catch (err) {
+      console.warn('Dashboard loadData error:', err);
+    }
+  }, [session.pin]);
 
   useEffect(() => {
     loadData();
@@ -78,7 +91,7 @@ export const DashboardScreen: React.FC<Props> = ({
       setPendingCount(pending);
     });
     return unsub;
-  }, []);
+  }, [loadData]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -89,59 +102,107 @@ export const DashboardScreen: React.FC<Props> = ({
     setRefreshing(false);
   };
 
-  // Gerar lista de apartamentos para a torre selecionada
-  const apartamentosList = useMemo(() => {
-    let aptos: string[] = [];
-    if (config.lista && config.lista[selectedTorre]) {
-      aptos = config.lista[selectedTorre];
-    } else {
-      // Padrão: andares 1 a 16 com 8 apartamentos por andar (11 a 18, 21 a 28, ..., 161 a 168)
-      for (let andar = 1; andar <= config.andares; andar++) {
-        for (let num = 1; num <= config.aptosPorAndar; num++) {
-          aptos.push(`${andar}${num < 10 ? '0' + num : num}`);
+  const torresList = useMemo(() => {
+    return Array.isArray(config?.torres) && config.torres.length > 0
+      ? config.torres
+      : DEFAULT_BUILDING_CONFIG.torres;
+  }, [config]);
+
+  const getAptosDaTorre = useCallback(
+    (torre: string): ApartamentoItem[] => {
+      const aptos =
+        config?.lista && Array.isArray(config.lista[torre])
+          ? config.lista[torre]
+          : gerarAptosPadrao(config?.andares || 16, config?.aptosPorAndar || 8);
+
+      const concluidosNaTorre = Array.isArray(concluidos[torre]) ? concluidos[torre] : [];
+
+      return aptos.map(num => {
+        const fotosDoApto = fotosLocais.filter(
+          f => f.bloco === torre && f.apartamento === num
+        );
+        const hasAntes = fotosDoApto.some(f => f.categoria === 'cyble_antes');
+        const hasDepois = fotosDoApto.some(f => f.categoria === 'cyble_depois');
+        const hasDoc = fotosDoApto.some(f => f.categoria === 'documento');
+
+        return {
+          numero: num,
+          bloco: torre,
+          concluido: concluidosNaTorre.includes(num),
+          fotosCount: fotosDoApto.length,
+          hasAntes,
+          hasDepois,
+          hasDoc,
+        };
+      });
+    },
+    [config, concluidos, fotosLocais]
+  );
+
+  // Estatísticas por torre para a Página Inicial (BlocosGrid)
+  const torreCardsData = useMemo(() => {
+    return torresList.map(torre => {
+      const items = getAptosDaTorre(torre);
+      const total = items.length;
+      const concluidosCount = items.filter(a => a.concluido).length;
+      const emAndamentoCount = items.filter(a => !a.concluido && a.fotosCount > 0).length;
+      const pct = total > 0 ? Math.round((concluidosCount / total) * 100) : 0;
+      const pctAndamento = total > 0 ? Math.round((emAndamentoCount / total) * 100) : 0;
+      return {
+        torre,
+        total,
+        concluidosCount,
+        emAndamentoCount,
+        pct,
+        pctAndamento,
+      };
+    });
+  }, [torresList, getAptosDaTorre]);
+
+  // Progresso geral do condomínio
+  const globalStats = useMemo(() => {
+    const total = torreCardsData.reduce((acc, t) => acc + t.total, 0);
+    const concluidosCount = torreCardsData.reduce((acc, t) => acc + t.concluidosCount, 0);
+    const pct = total > 0 ? Math.round((concluidosCount / total) * 100) : 0;
+    return { total, concluidosCount, pct };
+  }, [torreCardsData]);
+
+  // Busca global na página inicial
+  const globalSearchResults = useMemo(() => {
+    const q = search.trim();
+    if (!q || selectedTorre) return [];
+    const results: ApartamentoItem[] = [];
+    for (const t of torresList) {
+      const items = getAptosDaTorre(t);
+      for (const item of items) {
+        if (item.numero.includes(q)) {
+          results.push(item);
+          if (results.length >= 30) return results;
         }
       }
     }
+    return results;
+  }, [search, selectedTorre, torresList, getAptosDaTorre]);
 
-    const concluidosNaTorre = concluidos[selectedTorre] || [];
-
-    const items: ApartamentoItem[] = aptos.map(num => {
-      const fotosDoApto = fotosLocais.filter(
-        f => f.bloco === selectedTorre && f.apartamento === num
-      );
-      const hasAntes = fotosDoApto.some(f => f.categoria === 'cyble_antes');
-      const hasDepois = fotosDoApto.some(f => f.categoria === 'cyble_depois');
-      const hasDoc = fotosDoApto.some(f => f.categoria === 'documento');
-
-      return {
-        numero: num,
-        bloco: selectedTorre,
-        concluido: concluidosNaTorre.includes(num),
-        fotosCount: fotosDoApto.length,
-        hasAntes,
-        hasDepois,
-        hasDoc,
-      };
-    });
+  // Lista filtrada quando uma torre está selecionada
+  const apartamentosFiltrados = useMemo(() => {
+    if (!selectedTorre) return [];
+    let items = getAptosDaTorre(selectedTorre);
 
     if (search.trim()) {
-      return items.filter(i => i.numero.includes(search.trim()));
+      items = items.filter(i => i.numero.includes(search.trim()));
     }
-    return items;
-  }, [config, selectedTorre, concluidos, fotosLocais, search]);
 
-  // Estatísticas de conclusão da torre
-  const stats = useMemo(() => {
-    const total = apartamentosList.length;
-    const concluidosCount = apartamentosList.filter(a => a.concluido).length;
-    const percent = total > 0 ? Math.round((concluidosCount / total) * 100) : 0;
-    return { total, concluidosCount, percent };
-  }, [apartamentosList]);
+    if (filtro === 'concluidos') items = items.filter(i => i.concluido);
+    else if (filtro === 'andamento') items = items.filter(i => !i.concluido && i.fotosCount > 0);
+    else if (filtro === 'pendentes') items = items.filter(i => !i.concluido && i.fotosCount === 0);
+
+    return items;
+  }, [selectedTorre, getAptosDaTorre, search, filtro]);
 
   const handleToggleConcluido = async (apto: ApartamentoItem) => {
     if (session.role !== 'admin') return;
-
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch {}
     const novoStatus = !apto.concluido;
 
     if (novoStatus) {
@@ -156,68 +217,110 @@ export const DashboardScreen: React.FC<Props> = ({
     setConcluidos({ ...updated });
   };
 
-  return (
-    <SafeAreaView style={styles.container}>
-      {/* Top Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>Vistoria Cyble</Text>
-          <View style={styles.roleBadge}>
-            <View style={[styles.roleDot, session.role === 'admin' ? styles.dotAdmin : styles.dotViewer]} />
-            <Text style={styles.roleText}>{session.role === 'admin' ? 'Administrador' : 'Visualizador'}</Text>
+  const renderAptoCard = ({ item }: { item: ApartamentoItem }) => {
+    const isAndamento = !item.concluido && item.fotosCount > 0;
+    return (
+      <TouchableOpacity
+        style={[
+          styles.aptoCard,
+          item.concluido && styles.aptoCardConcluido,
+          isAndamento && styles.aptoCardAndamento,
+        ]}
+        activeOpacity={0.75}
+        onPress={() => onOpenCaptura(item.bloco, item.numero)}
+        onLongPress={() => handleToggleConcluido(item)}
+      >
+        <View style={styles.aptoCardHeader}>
+          <View>
+            {!selectedTorre && <Text style={styles.aptoBlocoMini}>{item.bloco}</Text>}
+            <Text style={styles.aptoNumero}>{item.numero}</Text>
+          </View>
+          {session.role === 'admin' ? (
+            <TouchableOpacity
+              onPress={() => handleToggleConcluido(item)}
+              style={[styles.checkBtn, item.concluido && styles.checkBtnActive]}
+            >
+              <Feather
+                name="check"
+                size={14}
+                color={item.concluido ? THEME.colors.background : THEME.colors.textMuted}
+              />
+            </TouchableOpacity>
+          ) : (
+            <Feather name="chevron-right" size={16} color={THEME.colors.textMuted} />
+          )}
+        </View>
+
+        <View style={styles.dotsContainer}>
+          <View style={[styles.statusDot, item.hasAntes && styles.dotAntes]}>
+            <Text style={[styles.dotMiniLabel, item.hasAntes && styles.dotLabelActive]}>Antes</Text>
+          </View>
+          <View style={[styles.statusDot, item.hasDepois && styles.dotDepois]}>
+            <Text style={[styles.dotMiniLabel, item.hasDepois && styles.dotLabelActive]}>Depois</Text>
+          </View>
+          <View style={[styles.statusDot, item.hasDoc && styles.dotDoc]}>
+            <Text style={[styles.dotMiniLabel, item.hasDoc && styles.dotLabelActive]}>Doc</Text>
           </View>
         </View>
+      </TouchableOpacity>
+    );
+  };
 
-        <View style={styles.headerActions}>
-          <TouchableOpacity style={styles.queueBtn} onPress={onOpenSyncQueue}>
-            <Feather name="cloud" size={18} color={pendingCount > 0 ? THEME.colors.warning : THEME.colors.primary} />
-            {pendingCount > 0 && (
-              <View style={styles.badge}>
-                <Text style={styles.badgeText}>{pendingCount}</Text>
+  return (
+    <SafeAreaView style={styles.container}>
+      {/* Header estilo Cyble PWA/TWA */}
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          {selectedTorre ? (
+            <TouchableOpacity
+              style={styles.backToTorresBtn}
+              onPress={() => {
+                setSelectedTorre(null);
+                setSearch('');
+                setFiltro('todos');
+              }}
+            >
+              <Feather name="arrow-left" size={18} color={THEME.colors.text} />
+              <Text style={styles.headerTitle}>{selectedTorre}</Text>
+            </TouchableOpacity>
+          ) : (
+            <View>
+              <View style={styles.titleRow}>
+                <View style={styles.orangeDot} />
+                <Text style={styles.headerTitle}>Vistoria Cyble</Text>
               </View>
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.logoutBtn} onPress={onLogout}>
-            <Feather name="log-out" size={18} color={THEME.colors.textMuted} />
-          </TouchableOpacity>
+              <Text style={styles.headerSubtitle}>
+                {session.role === 'admin' ? 'Modo Administrador' : 'Modo Visualização'}
+              </Text>
+            </View>
+          )}
         </View>
+
+        <TouchableOpacity style={styles.queueBtn} onPress={onOpenSyncQueue}>
+          <Feather
+            name="cloud"
+            size={18}
+            color={pendingCount > 0 ? THEME.colors.warning : THEME.colors.success}
+          />
+          {pendingCount > 0 && (
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{pendingCount}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
       </View>
 
-      {/* Torre Selector Tabs */}
-      <View style={styles.torreTabsContainer}>
-        <FlatList
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          data={config.torres}
-          keyExtractor={item => item}
-          contentContainerStyle={styles.torreTabsContent}
-          renderItem={({ item }) => {
-            const isSelected = item === selectedTorre;
-            return (
-              <TouchableOpacity
-                style={[styles.torreTab, isSelected && styles.torreTabSelected]}
-                onPress={() => {
-                  Haptics.selectionAsync();
-                  setSelectedTorre(item);
-                }}
-              >
-                <Text style={[styles.torreTabText, isSelected && styles.torreTabTextSelected]}>
-                  {item}
-                </Text>
-              </TouchableOpacity>
-            );
-          }}
-        />
-      </View>
-
-      {/* Search & Stats Bar */}
-      <View style={styles.filterSection}>
+      {/* Barra de Busca */}
+      <View style={styles.searchSection}>
         <View style={styles.searchBar}>
           <Feather name="search" size={16} color={THEME.colors.textMuted} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Buscar apartamento..."
+            placeholder={
+              selectedTorre
+                ? `Buscar em ${selectedTorre}...`
+                : 'Buscar apartamento em todas as torres...'
+            }
             placeholderTextColor={THEME.colors.textMuted}
             value={search}
             onChangeText={setSearch}
@@ -229,65 +332,142 @@ export const DashboardScreen: React.FC<Props> = ({
             </TouchableOpacity>
           ) : null}
         </View>
-
-        <View style={styles.progressCard}>
-          <Text style={styles.progressText}>
-            <Text style={styles.progressHighlight}>{stats.concluidosCount}</Text> / {stats.total} aptos ({stats.percent}%)
-          </Text>
-        </View>
       </View>
 
-      {/* Apartments Grid/List */}
-      <FlatList
-        data={apartamentosList}
-        keyExtractor={item => `${item.bloco}-${item.numero}`}
-        numColumns={2}
-        contentContainerStyle={styles.listContent}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={handleRefresh}
-            tintColor={THEME.colors.primary}
+      {/* Conteúdo Principal: Página Inicial (Torres) ou Detalhe da Torre */}
+      {!selectedTorre ? (
+        search.trim() ? (
+          <FlatList
+            key="global-search"
+            data={globalSearchResults}
+            keyExtractor={item => `${item.bloco}-${item.numero}`}
+            numColumns={2}
+            contentContainerStyle={styles.listContent}
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>Nenhum apartamento encontrado para "{search}"</Text>
+            }
+            renderItem={renderAptoCard}
           />
-        }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={[styles.aptoCard, item.concluido && styles.aptoCardConcluido]}
-            activeOpacity={0.7}
-            onPress={() => onOpenCaptura(item.bloco, item.numero)}
-            onLongPress={() => handleToggleConcluido(item)}
-          >
-            <View style={styles.aptoCardHeader}>
-              <Text style={styles.aptoNumero}>{item.numero}</Text>
-              {session.role === 'admin' && (
-                <TouchableOpacity
-                  onPress={() => handleToggleConcluido(item)}
-                  style={[styles.checkBtn, item.concluido && styles.checkBtnActive]}
-                >
-                  <Feather
-                    name="check"
-                    size={14}
-                    color={item.concluido ? '#0C0F14' : THEME.colors.textMuted}
+        ) : (
+          <FlatList
+            key="torres-list"
+            data={torreCardsData}
+            keyExtractor={item => item.torre}
+            contentContainerStyle={styles.torresContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={THEME.colors.accent}
+              />
+            }
+            ListHeaderComponent={
+              <View style={styles.summaryCard}>
+                <View style={styles.summaryHeader}>
+                  <Text style={styles.summaryTitle}>Progresso Geral</Text>
+                  <Text style={styles.summaryPct}>{globalStats.pct}%</Text>
+                </View>
+                <Text style={styles.summarySub}>
+                  {globalStats.concluidosCount} de {globalStats.total} unidades concluídas
+                </Text>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFillSuccess,
+                      { width: `${globalStats.pct}%` },
+                    ]}
                   />
-                </TouchableOpacity>
-              )}
-            </View>
+                </View>
+              </View>
+            }
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                style={styles.torreCard}
+                activeOpacity={0.75}
+                onPress={() => {
+                  try { Haptics.selectionAsync(); } catch {}
+                  setSelectedTorre(item.torre);
+                }}
+              >
+                <View style={styles.torreCardTop}>
+                  <View style={styles.torreCardLeft}>
+                    <View style={styles.torreIconBox}>
+                      <Feather name="layers" size={18} color={THEME.colors.accent} />
+                    </View>
+                    <View>
+                      <Text style={styles.torreName}>{item.torre}</Text>
+                      <Text style={styles.torreMeta}>
+                        {item.concluidosCount}/{item.total} concluídos ({item.pct}%)
+                      </Text>
+                    </View>
+                  </View>
 
-            {/* Status Dots */}
-            <View style={styles.dotsContainer}>
-              <View style={[styles.statusDot, item.hasAntes && styles.dotAntes]}>
-                <Text style={styles.dotMiniLabel}>A</Text>
-              </View>
-              <View style={[styles.statusDot, item.hasDepois && styles.dotDepois]}>
-                <Text style={styles.dotMiniLabel}>D</Text>
-              </View>
-              <View style={[styles.statusDot, item.hasDoc && styles.dotDoc]}>
-                <Text style={styles.dotMiniLabel}>Doc</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-        )}
-      />
+                  <View style={styles.ringBadge}>
+                    <Text style={styles.ringText}>{item.pct}%</Text>
+                  </View>
+                </View>
+
+                <View style={styles.progressTrack}>
+                  <View style={[styles.progressFillSuccess, { width: `${item.pct}%` }]} />
+                  {item.pctAndamento > 0 && (
+                    <View
+                      style={[
+                        styles.progressFillWarn,
+                        { width: `${item.pctAndamento}%` },
+                      ]}
+                    />
+                  )}
+                </View>
+              </TouchableOpacity>
+            )}
+          />
+        )
+      ) : (
+        <>
+          {/* Filtros de status */}
+          <View style={styles.filtersRow}>
+            {(['todos', 'pendentes', 'andamento', 'concluidos'] as FiltroStatus[]).map(f => {
+              const labels: Record<FiltroStatus, string> = {
+                todos: 'Todos',
+                pendentes: 'Pendentes',
+                andamento: 'Andamento',
+                concluidos: 'Concluídos',
+              };
+              const active = filtro === f;
+              return (
+                <TouchableOpacity
+                  key={f}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                  onPress={() => setFiltro(f)}
+                >
+                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                    {labels[f]}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <FlatList
+            key="aptos-grid"
+            data={apartamentosFiltrados}
+            keyExtractor={item => `${item.bloco}-${item.numero}`}
+            numColumns={2}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={THEME.colors.accent}
+              />
+            }
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>Nenhum apartamento neste filtro</Text>
+            }
+            renderItem={renderAptoCard}
+          />
+        </>
+      )}
     </SafeAreaView>
   );
 };
@@ -301,47 +481,45 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: THEME.colors.border,
+  },
+  headerLeft: {
+    flex: 1,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  orangeDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: THEME.colors.accent,
   },
   headerTitle: {
     fontSize: 20,
     fontWeight: '700',
     color: THEME.colors.text,
   },
-  roleBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 2,
-    gap: 6,
-  },
-  roleDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  dotAdmin: {
-    backgroundColor: THEME.colors.primary,
-  },
-  dotViewer: {
-    backgroundColor: THEME.colors.accent,
-  },
-  roleText: {
+  headerSubtitle: {
     fontSize: 12,
     color: THEME.colors.textMuted,
+    marginLeft: 17,
+    marginTop: 1,
   },
-  headerActions: {
+  backToTorresBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   queueBtn: {
     width: 40,
     height: 40,
-    borderRadius: 20,
+    borderRadius: 12,
     backgroundColor: THEME.colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
@@ -352,7 +530,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -4,
     right: -4,
-    backgroundColor: THEME.colors.warning,
+    backgroundColor: THEME.colors.danger,
     borderRadius: 9,
     minWidth: 18,
     height: 18,
@@ -361,56 +539,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   badgeText: {
-    color: '#0C0F14',
+    color: '#ffffff',
     fontSize: 10,
     fontWeight: '700',
   },
-  logoutBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: THEME.colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: THEME.colors.border,
-  },
-  torreTabsContainer: {
-    marginVertical: 12,
-  },
-  torreTabsContent: {
+  searchSection: {
     paddingHorizontal: 16,
-    gap: 8,
-  },
-  torreTab: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: THEME.borderRadius.full,
-    backgroundColor: THEME.colors.surface,
-    borderWidth: 1,
-    borderColor: THEME.colors.border,
-  },
-  torreTabSelected: {
-    backgroundColor: THEME.colors.primary,
-    borderColor: THEME.colors.primary,
-  },
-  torreTabText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: THEME.colors.textMuted,
-  },
-  torreTabTextSelected: {
-    color: '#0C0F14',
-  },
-  filterSection: {
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    paddingTop: 12,
+    paddingBottom: 8,
   },
   searchBar: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: THEME.colors.surface,
@@ -418,7 +556,7 @@ const styles = StyleSheet.create({
     borderColor: THEME.colors.border,
     borderRadius: THEME.borderRadius.md,
     paddingHorizontal: 12,
-    height: 42,
+    height: 44,
     gap: 8,
   },
   searchInput: {
@@ -426,22 +564,134 @@ const styles = StyleSheet.create({
     color: THEME.colors.text,
     fontSize: 14,
   },
-  progressCard: {
+  torresContent: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  summaryCard: {
     backgroundColor: THEME.colors.surface,
-    paddingHorizontal: 12,
-    height: 42,
-    borderRadius: THEME.borderRadius.md,
     borderWidth: 1,
     borderColor: THEME.colors.border,
+    borderRadius: THEME.borderRadius.lg,
+    padding: 16,
+    marginBottom: 4,
+  },
+  summaryHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  summaryTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: THEME.colors.text,
+  },
+  summaryPct: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: THEME.colors.accent,
+  },
+  summarySub: {
+    fontSize: 12,
+    color: THEME.colors.textSecondary,
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  torreCard: {
+    backgroundColor: THEME.colors.surface,
+    borderWidth: 1,
+    borderColor: THEME.colors.border,
+    borderRadius: THEME.borderRadius.lg,
+    padding: 16,
+  },
+  torreCardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  torreCardLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  torreIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: THEME.colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: THEME.colors.borderSubtle,
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  progressText: {
+  torreName: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: THEME.colors.text,
+  },
+  torreMeta: {
     fontSize: 12,
     color: THEME.colors.textMuted,
+    marginTop: 2,
   },
-  progressHighlight: {
-    color: THEME.colors.primary,
+  ringBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2.5,
+    borderColor: THEME.colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: THEME.colors.surfaceSubtle,
+  },
+  ringText: {
+    fontSize: 12,
     fontWeight: '700',
+    color: THEME.colors.text,
+  },
+  progressTrack: {
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: THEME.colors.surfaceSubtle,
+    overflow: 'hidden',
+    flexDirection: 'row',
+  },
+  progressFillSuccess: {
+    height: '100%',
+    backgroundColor: THEME.colors.success,
+  },
+  progressFillWarn: {
+    height: '100%',
+    backgroundColor: THEME.colors.warning,
+  },
+  filtersRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    gap: 8,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: THEME.borderRadius.full,
+    backgroundColor: THEME.colors.surface,
+    borderWidth: 1,
+    borderColor: THEME.colors.border,
+  },
+  filterChipActive: {
+    backgroundColor: THEME.colors.accent,
+    borderColor: THEME.colors.accent,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: THEME.colors.textSecondary,
+  },
+  filterChipTextActive: {
+    color: THEME.colors.background,
   },
   listContent: {
     paddingHorizontal: 12,
@@ -458,14 +708,24 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   aptoCardConcluido: {
-    borderColor: THEME.colors.primary,
-    backgroundColor: '#0F291E',
+    borderColor: 'rgba(52, 211, 153, 0.5)',
+    backgroundColor: 'rgba(6, 78, 59, 0.25)',
+  },
+  aptoCardAndamento: {
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+    backgroundColor: 'rgba(251, 191, 36, 0.06)',
   },
   aptoCardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 10,
+  },
+  aptoBlocoMini: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: THEME.colors.accent,
+    marginBottom: 2,
   },
   aptoNumero: {
     fontSize: 18,
@@ -482,12 +742,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   checkBtnActive: {
-    backgroundColor: THEME.colors.primary,
-    borderColor: THEME.colors.primary,
+    backgroundColor: THEME.colors.success,
+    borderColor: THEME.colors.success,
   },
   dotsContainer: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 5,
   },
   statusDot: {
     paddingHorizontal: 6,
@@ -498,20 +758,29 @@ const styles = StyleSheet.create({
     borderColor: THEME.colors.border,
   },
   dotAntes: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#3B82F6',
+    backgroundColor: 'rgba(232, 130, 58, 0.2)',
+    borderColor: THEME.colors.accent,
   },
   dotDepois: {
-    backgroundColor: '#064E3B',
-    borderColor: '#10B981',
+    backgroundColor: 'rgba(52, 211, 153, 0.2)',
+    borderColor: THEME.colors.success,
   },
   dotDoc: {
-    backgroundColor: '#4C1D95',
-    borderColor: '#8B5CF6',
+    backgroundColor: 'rgba(56, 189, 248, 0.2)',
+    borderColor: THEME.colors.info,
   },
   dotMiniLabel: {
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '600',
+    color: THEME.colors.textMuted,
+  },
+  dotLabelActive: {
     color: THEME.colors.text,
+  },
+  emptyText: {
+    textAlign: 'center',
+    color: THEME.colors.textMuted,
+    marginTop: 40,
+    fontSize: 14,
   },
 });

@@ -1,20 +1,24 @@
 export const THEME = {
   colors: {
-    background: '#0C0F14',
-    surface: '#161B22',
-    surfaceSubtle: '#21262D',
-    border: '#30363D',
-    borderActive: '#58A6FF',
-    text: '#F0F6FC',
-    textMuted: '#8B949E',
-    primary: '#10B981', // Emerald
-    primaryDark: '#059669',
-    accent: '#06B6D4',  // Cyan
-    accentDark: '#0891B2',
-    danger: '#EF4444',
-    warning: '#F59E0B',
-    success: '#10B981',
-    info: '#3B82F6',
+    background: '#0c0f14',
+    surface: '#141920',
+    surfaceSubtle: '#1a2029',
+    border: '#253040',
+    borderSubtle: '#1c2533',
+    borderActive: '#e8823a',
+    text: '#e2e8f0',
+    textSecondary: '#94a3b8',
+    textMuted: '#64748b',
+    primary: '#e8823a',      // Cyble Orange Accent (PWA/TWA)
+    primaryDim: '#6b3a1a',
+    primaryHover: '#f09248',
+    accent: '#e8823a',
+    success: '#34d399',
+    successDim: '#064e3b',
+    danger: '#f87171',
+    dangerDim: '#7f1d1d',
+    warning: '#fbbf24',
+    info: '#38bdf8',
   },
   spacing: {
     xs: 4,
@@ -24,9 +28,10 @@ export const THEME = {
     xl: 32,
   },
   borderRadius: {
-    sm: 6,
+    sm: 8,
     md: 12,
-    lg: 18,
+    lg: 16,
+    xl: 20,
     full: 9999,
   },
 };

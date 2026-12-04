@@ -1,15 +1,29 @@
 import React, { useState, useEffect, Component, ErrorInfo, ReactNode } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, Platform, StatusBar as RNStatusBar } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ActivityIndicator,
+  TouchableOpacity,
+  Platform,
+  StatusBar as RNStatusBar,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
 import { THEME } from './src/constants/theme';
 import { Storage } from './src/db/storage';
+import { syncQueue } from './src/db/syncQueue';
 import { AuthSession } from './src/types';
+import { BottomNav, NavTab } from './src/components/BottomNav';
 import { PinGateScreen } from './src/screens/PinGateScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { CapturaScreen } from './src/screens/CapturaScreen';
 import { SyncQueueScreen } from './src/screens/SyncQueueScreen';
+import { GaleriaScreen } from './src/screens/GaleriaScreen';
+import { ConfigScreen } from './src/screens/ConfigScreen';
 
-type Screen = 'pingate' | 'dashboard' | 'captura' | 'sync_queue';
+// Mantém splash até o app estar pronto, ignorando erro se já oculto
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; errorMsg: string }> {
   constructor(props: { children: ReactNode }) {
@@ -47,94 +61,143 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [currentScreen, setCurrentScreen] = useState<Screen>('pingate');
+  const [activeTab, setActiveTab] = useState<NavTab>('inicio');
+  const [inCaptura, setInCaptura] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [selectedTarget, setSelectedTarget] = useState<{ bloco: string; apto: string }>({
     bloco: 'Torre A',
-    apto: '11',
+    apto: '0031',
   });
 
   useEffect(() => {
     let mounted = true;
     const fallbackTimer = setTimeout(() => {
-      if (mounted) setLoading(false);
-    }, 2000);
+      if (mounted) {
+        setLoading(false);
+        SplashScreen.hideAsync().catch(() => {});
+      }
+    }, 1500);
 
     (async () => {
       try {
-        const cached = await Storage.getSession();
-        if (mounted && cached && cached.authenticated) {
-          setSession(cached);
-          setCurrentScreen('dashboard');
+        const [cached, pending] = await Promise.all([
+          Storage.getSession(),
+          syncQueue.getPendingCount(),
+        ]);
+        if (mounted) {
+          setPendingCount(pending);
+          if (cached && cached.authenticated) {
+            setSession(cached);
+          }
         }
       } catch (err) {
         console.warn('Failed to restore session', err);
       } finally {
         clearTimeout(fallbackTimer);
-        if (mounted) setLoading(false);
+        if (mounted) {
+          setLoading(false);
+          SplashScreen.hideAsync().catch(() => {});
+        }
       }
     })();
+
+    const unsub = syncQueue.subscribe((pending) => {
+      if (mounted) setPendingCount(pending);
+    });
 
     return () => {
       mounted = false;
       clearTimeout(fallbackTimer);
+      unsub();
     };
   }, []);
 
   const handleLoginSuccess = (newSession: AuthSession) => {
     setSession(newSession);
-    setCurrentScreen('dashboard');
+    setActiveTab('inicio');
+    setInCaptura(false);
   };
 
   const handleLogout = async () => {
     await Storage.clearSession();
     setSession(null);
-    setCurrentScreen('pingate');
+    setActiveTab('inicio');
+    setInCaptura(false);
   };
 
   const handleOpenCaptura = (bloco: string, apto: string) => {
     setSelectedTarget({ bloco, apto });
-    setCurrentScreen('captura');
+    setInCaptura(true);
   };
+
+  const handleNavigate = (tab: NavTab) => {
+    if (tab === 'camera') {
+      setInCaptura(true);
+    } else {
+      setInCaptura(false);
+      setActiveTab(tab);
+    }
+  };
+
+  const androidTopPadding = Platform.OS === 'android' ? (RNStatusBar.currentHeight || 0) : 0;
 
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={THEME.colors.primary} />
+        <ActivityIndicator size="large" color={THEME.colors.accent} />
         <StatusBar style="light" />
       </View>
     );
   }
-
-  const androidTopPadding = Platform.OS === 'android' ? (RNStatusBar.currentHeight || 0) : 0;
 
   return (
     <ErrorBoundary>
       <View style={[styles.container, { paddingTop: androidTopPadding }]}>
         <StatusBar style="light" />
 
-        {currentScreen === 'pingate' && (
+        {!session ? (
           <PinGateScreen onSuccess={handleLoginSuccess} />
-        )}
-
-        {currentScreen === 'dashboard' && session && (
-          <DashboardScreen
-            session={session}
-            onOpenCaptura={handleOpenCaptura}
-            onOpenSyncQueue={() => setCurrentScreen('sync_queue')}
-            onLogout={handleLogout}
-          />
-        )}
-
-        {currentScreen === 'captura' && (
+        ) : inCaptura ? (
           <CapturaScreen
             bloco={selectedTarget.bloco}
             apartamento={selectedTarget.apto}
-            onBack={() => setCurrentScreen('dashboard')}
+            onBack={() => setInCaptura(false)}
           />
-        )}
+        ) : (
+          <>
+            <View style={styles.screenBody}>
+              {activeTab === 'inicio' && (
+                <DashboardScreen
+                  key={refreshTick}
+                  session={session}
+                  onOpenCaptura={handleOpenCaptura}
+                  onOpenSyncQueue={() => setActiveTab('sync_queue')}
+                />
+              )}
 
-        {currentScreen === 'sync_queue' && (
-          <SyncQueueScreen onBack={() => setCurrentScreen('dashboard')} />
+              {activeTab === 'galeria' && <GaleriaScreen session={session} />}
+
+              {activeTab === 'sync_queue' && (
+                <SyncQueueScreen onBack={() => setActiveTab('inicio')} />
+              )}
+
+              {activeTab === 'config' && (
+                <ConfigScreen
+                  session={session}
+                  pendingCount={pendingCount}
+                  onLogout={handleLogout}
+                  onRefreshData={() => setRefreshTick(t => t + 1)}
+                />
+              )}
+            </View>
+
+            <BottomNav
+              active={activeTab}
+              pendingCount={pendingCount}
+              onNavigate={handleNavigate}
+            />
+          </>
         )}
       </View>
     </ErrorBoundary>
@@ -145,6 +208,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: THEME.colors.background,
+  },
+  screenBody: {
+    flex: 1,
   },
   loadingContainer: {
     flex: 1,
@@ -172,13 +238,13 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   retryBtn: {
-    backgroundColor: THEME.colors.primary,
+    backgroundColor: THEME.colors.accent,
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderRadius: 10,
   },
   retryBtnText: {
-    color: '#0C0F14',
+    color: THEME.colors.background,
     fontWeight: '700',
   },
 });

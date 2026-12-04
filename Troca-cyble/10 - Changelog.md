@@ -63,6 +63,11 @@ eleases/README.md catalogando modelos de distribuição, instruções de instala
   - **Controle Físico da Câmera (Torch/Lanterna):** Módulo de câmera nativo com suporte a acionamento de lanterna física para medições em caixas de hidrômetro escuras e garagens.
   - **Persistência Local e Sincronização:** Banco de dados offline integrado com AsyncStorage/SQLite espelhando os contratos de dados do IndexedDB, com fila de sincronização em background conectada às rotas de API existentes (/api/status, /api/upload, /api/concluidos).
   - **Interface & Tema:** Reprodução do tema escuro #0C0F14 com badges de status, teclado numérico com feedback tátil (Haptics) e seletor de torres.
+- **Correção de Inicialização & Alinhamento Visual PWA/TWA no APK Nativo (`cyble-native/` & `releases/cyble-native-release.apk` v1.1.0):**
+  - Instalado `expo-font` (peer dependency obrigatória do `@expo/vector-icons`), `expo-splash-screen` e `expo-system-ui`, eliminando falha de carregamento de ícones em builds release.
+  - Corrigido parser de `/api/building-config` em `cyble-native/src/api/client.ts` para ler `{ buildings: [{ config }] }` sem sobrescrever `config.torres` com `undefined`.
+  - Aplicada paleta oficial do Cyble PWA/TWA (`#0c0f14`, `#141920`, `#253040` e laranja `#e8823a`), ícone oficial Cyble (`public/icon-512.png`) e splash screen escura.
+  - Adicionada página inicial de Torres com progresso geral + barra de navegação inferior (`BottomNav`: Início, Câmera, Galeria, Sync, Config), além das novas telas `GaleriaScreen.tsx` e `ConfigScreen.tsx`.
 - **Correção de Inicialização do APK Nativo (`cyble-native/` & `releases/cyble-native-release.apk`):**
   - Desativado o R8 (`android.enableMinifyInReleaseBuilds=false`) que ofuscava `expo.modules.ExpoModulesPackageList` e causava tela vazia na abertura; adicionadas regras `-keep` no `proguard-rules.pro`.
   - Ativada compressão de bibliotecas nativas (`expo.useLegacyPackaging=true`), reduzindo o APK de 87,9 MB para 45,9 MB.
